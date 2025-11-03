@@ -1,0 +1,93 @@
+#lang racket
+(require br-parser-tools/lex
+         brag/support)
+(provide make-tokenizer)
+
+;; --- Character definitions ---
+(define-lex-abbrev digit (:or "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"))
+(define-lex-abbrev nonzero (:or "1" "2" "3" "4" "5" "6" "7" "8" "9"))
+(define-lex-abbrev letter (:or (:/ "a" "z") (:/ "A" "Z")))
+(define-lex-abbrev alphanum (:or letter digit))
+(define-lex-abbrev id-char (:or alphanum "-" "_"))
+
+;; --- Flags for tracking state ---
+(define inside-expr? #f)
+
+;; --- Custom comment handler to detect nested /* ... */ ---
+(define (handle-comment lexeme)
+  (define comment-text lexeme)
+  (if (regexp-match #rx"/\\*" (substring comment-text 2 (- (string-length comment-text) 2)))
+      (error 'lexer "Improperly closed comment (multiple closes)")
+      (token 'COMMENT comment-text #:skip? #t)))
+
+;; --- make-tokenizer definition ---
+(define (make-tokenizer input-port)
+  (port-count-lines! input-port)
+  (define lexer
+    (lexer-src-pos
+     [(eof) (void)]
+
+     ;; --- Comments ---
+     [(from/to "/*" "*/") (handle-comment lexeme)]
+     ["/*" (error 'lexer "Unclosed comment: missing closing '*/'")]
+
+     ;; --- Detect newline while inside parentheses (illegal in expressions) ---
+     ["\n"
+      (begin
+        (when inside-expr?
+          (error 'lexer
+                 (format "expression cannot cross line break (line ~a)"
+                         (line input-port))))
+        (token 'NEWLINE lexeme #:skip? #t))]
+
+     ;; --- Keywords ---
+     ["if" (token 'if lexeme)]
+     ["then" (token 'then lexeme)]
+     ["else" (token 'else lexeme)]
+     ["begin" (token 'begin lexeme)]
+     ["end" (token 'end lexeme)]
+     ["while" (token 'while lexeme)]
+     ["read" (token 'read lexeme)]
+     ["print" (token 'print lexeme)]
+
+     ;; --- Operators ---
+     [":=" (token ":=" lexeme)]
+     [">=" (token ">=" lexeme)]
+     ["<=" (token "<=" lexeme)]
+     ["<>" (token "<>" lexeme)]
+     ["+" (token "+" lexeme)]
+     ["-" (token "-" lexeme)]
+     ["*" (token "*" lexeme)]
+     ["/" (token "/" lexeme)]
+     ["=" (token "=" lexeme)]
+     [">" (token ">" lexeme)]
+     ["<" (token "<" lexeme)]
+
+     ;; --- Parentheses and semicolons ---
+     ["(" (begin (set! inside-expr? #t)
+                 (token "(" lexeme))]
+     [")" (begin (set! inside-expr? #f)
+                 (token ")" lexeme))]
+     ["{" (token "{" lexeme)]
+     ["}" (token "}" lexeme)]
+     [";" (token ";" lexeme)]
+
+     ;; --- Numbers (integer or floating point, no sign) ---
+     [(:: (:+ digit) "." (:+ digit))
+      (token 'NUMBER (string->number lexeme))]
+     [(:: nonzero (:* digit))
+      (token 'NUMBER (string->number lexeme))]
+     ["0" (token 'NUMBER 0)]
+
+     ;; --- Identifiers ---
+     [(:: letter (:* id-char))
+      (token 'IDENTIFIER lexeme)]
+
+     ;; --- Whitespace ---
+     [(:+ (char-set " \t\r")) (token 'WHITESPACE lexeme #:skip? #t)]
+
+     ;; --- Unknown characters ---
+     [any-char (error 'lexer (format "Unknown token: ~a" lexeme))]))
+
+  (λ () (lexer input-port)))
+
